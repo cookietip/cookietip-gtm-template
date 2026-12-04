@@ -40,19 +40,32 @@ On Consent Initialization the tag sets the configured defaults and queues the
 CookieTip script to load asynchronously. It then reads the shared
 `cookietip-consent` cookie and local storage key before the script executes.
 A saved choice must contain `consent:yes`. The higher `decision_version` wins, with the cookie
-winning ties. Missing or invalid versions count as zero. If neither source has a
-valid choice, the defaults stay in effect. The tag requests read-only local
-storage access for the shared key. The CookieTip script handles older
-token-specific records and later preference changes.
+winning ties. Missing or invalid versions count as zero. The tag requests
+read-only local storage access for the shared key. The CookieTip script
+handles older token-specific records and later preference changes.
+
+An explicit `expires_at` must be a positive, safe integer written in decimal
+milliseconds since the Unix epoch, later than the current time. An expired
+or malformed expiry on the latest decision or an equal-version mirror leaves
+the configured defaults in effect. The tag does not fall back to an older
+grant. A legacy record without expiry can restore while its cookie is
+present. A newer undated local storage record can narrow the grants from a
+still-valid cookie. Local storage alone needs a valid expiry to restore.
 
 On pages with `?display_tip_cookies=1`, the tag keeps the configured defaults
 and lets CookieTip run the banner preview. The tag requests access only to
 that query parameter. If access is blocked, the CookieTip script handles
 restoration itself.
 
-A saved TCF storage denial denies ad, analytics, functionality and
-personalization storage. The advertising category still controls
-`ad_user_data` and `ad_personalization`. Security storage is granted on restore.
+For TCF decisions, CookieTip stores the six Google Consent Mode signals as
+`google_signals`, in this order: `ad_storage`, `ad_user_data`,
+`ad_personalization`, `analytics_storage`, `functionality_storage`, and
+`personalization_storage`. Each position is `1` for granted or `0` for
+denied. The tag restores those values, with a TCF storage denial forcing the
+four storage signals to denied. Legacy TCF records without valid bits and
+records with malformed explicit bits restore all six signals as denied.
+Non-TCF legacy records with neither field use their saved categories.
+Security storage is granted on restore.
 
 ## Cookie classification
 

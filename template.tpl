@@ -368,8 +368,12 @@ const JSON = require("JSON");
 const gtagSet = require("gtagSet");
 
 const consentKey = "cookietip-consent";
-const consentFields = ["consent", "decision_version", "tcf_storage", "advertisement",
+const consentFields = ["consent", "decision_version", "advertisement",
   "analytics", "functional", "performance"];
+const optionalConsentFields = ["expires_at", "google_signals", "tcf_storage"];
+const googleSignalTypes = ["ad_storage", "ad_user_data", "ad_personalization", "analytics_storage",
+  "functionality_storage", "personalization_storage"];
+const maxSafeInteger = 9007199254740991;
 const regionSettings = data.regionSettings || [];
 const waitForTime = data.waitForTime;
 let setDefaultSetting = true;
@@ -384,9 +388,13 @@ function parseConsent(value) {
   const consent = {};
   value.split(",").forEach(function (pair) {
     const parts = pair.split(":");
-    if (parts.length !== 2) return;
     const key = parts[0].trim();
-    if (consentFields.indexOf(key) === -1) return;
+    if (optionalConsentFields.indexOf(key) !== -1) {
+      const field = parts.length === 2 && consent[key] === undefined ? parts[1].trim() : null;
+      consent[key] = key === "tcf_storage" ? field === "yes" : field;
+      return;
+    }
+    if (parts.length !== 2 || consentFields.indexOf(key) === -1) return;
     const flag = parts[1].trim();
     consent[key] = flag === "yes" ? true : (flag === "no" ? false : flag);
   });
@@ -396,8 +404,38 @@ function parseConsent(value) {
 function decisionVersion(consent, latest) {
   const makeNumber = require("makeNumber");
   const version = makeNumber(consent.decision_version);
-  return version >= 0 && version <= 9007199254740991 && version <= latest && version % 1 === 0
+  return version >= 0 && version <= maxSafeInteger && version <= latest && version % 1 === 0
     ? version : 0;
+}
+
+function hasLiveExpiry(consent, now) {
+  const value = consent.expires_at;
+  if (value === undefined) return true;
+  if (typeof value !== "string" || !value.length) return false;
+  for (let i = 0; i < value.length; i++) {
+    if ("0123456789".indexOf(value.charAt(i)) === -1) return false;
+  }
+  const makeNumber = require("makeNumber");
+  const expiry = makeNumber(value);
+  return expiry > 0 && expiry <= maxSafeInteger && expiry > now;
+}
+
+function googleSignals(consent) {
+  const encoded = consent.google_signals;
+  if (encoded === undefined && consent.tcf_storage === undefined) {
+    const advertisement = consent.advertisement === true;
+    return [advertisement, advertisement, advertisement, consent.analytics === true,
+      consent.functional === true, consent.performance === true];
+  }
+
+  const denied = [false, false, false, false, false, false];
+  if (typeof encoded !== "string" || encoded.length !== googleSignalTypes.length) return denied;
+  const bits = encoded.split("");
+  if (bits.some(function (bit) { return bit !== "0" && bit !== "1"; })) return denied;
+  const storageAllowed = consent.tcf_storage !== false;
+  return bits.map(function (bit, index) {
+    return bit === "1" && (storageAllowed || index === 1 || index === 2);
+  });
 }
 
 function restoreConsent() {
@@ -416,25 +454,29 @@ function restoreConsent() {
     if (localStorage) stored = parseConsent(localStorage.getItem(consentKey));
   }
 
-  // Match cookies.js for the shared records. The cookie wins ties, including legacy records.
+  // Match cookies.js for the shared records. Inspect expiry after ranking to
+  // avoid restoring an older grant when a newer decision is no longer valid.
   const getTimestampMillis = require("getTimestampMillis");
-  const latest = getTimestampMillis() + 60000;
-  const consent = stored && (!cookie || decisionVersion(stored, latest) > decisionVersion(cookie, latest))
-    ? stored : cookie;
-  if (!consent) return;
+  const now = getTimestampMillis();
+  const latest = now + 60000;
+  const cookieVersion = cookie ? decisionVersion(cookie, latest) : -1;
+  const storedVersion = stored ? decisionVersion(stored, latest) : -1;
+  const useCookie = cookieVersion >= storedVersion;
+  const consent = useCookie ? cookie : stored;
+  if (!consent || !hasLiveExpiry(consent, now)) return;
+  if (useCookie && stored && storedVersion === cookieVersion && !hasLiveExpiry(stored, now)) return;
 
-  const storageAllowed = consent.tcf_storage === undefined || consent.tcf_storage === true;
-  const advertisement = consent.advertisement === true;
-  const updateConsentState = require("updateConsentState");
-  updateConsentState({
-    ad_storage: consentState(advertisement && storageAllowed),
-    ad_user_data: consentState(advertisement),
-    ad_personalization: consentState(advertisement),
-    analytics_storage: consentState(consent.analytics === true && storageAllowed),
-    functionality_storage: consentState(consent.functional === true && storageAllowed),
-    personalization_storage: consentState(consent.performance === true && storageAllowed),
-    security_storage: "granted",
+  const restrictToCookie = !useCookie && consent.expires_at === undefined;
+  if (restrictToCookie && (!cookie || !hasLiveExpiry(cookie, now))) return;
+
+  const signals = googleSignals(consent);
+  const cookieSignals = restrictToCookie ? googleSignals(cookie) : null;
+  const update = {security_storage: "granted"};
+  googleSignalTypes.forEach(function (type, index) {
+    update[type] = consentState(signals[index] && (!cookieSignals || cookieSignals[index]));
   });
+  const updateConsentState = require("updateConsentState");
+  updateConsentState(update);
 }
 
 function cookiePatternName(row) {
@@ -1165,7 +1207,7 @@ scenarios:
 - name: Future clock skew up to one minute is accepted
   code: |-
     cookie = 'consent:yes,analytics:no,decision_version:1000000';
-    stored = 'consent:yes,analytics:yes,decision_version:1060000';
+    stored = 'consent:yes,analytics:yes,decision_version:1060000,expires_at:2000000';
     runCode({websiteToken: 'site-token'});
 
     assertThat(update.analytics_storage).isEqualTo('granted');
@@ -1181,7 +1223,7 @@ scenarios:
 - name: A malformed cookie leaves a valid local choice in control
   code: |-
     cookie = 'consent:yes:extra,analytics:yes,decision_version:1000';
-    stored = 'consent:yes,analytics:no,performance:yes,decision_version:100';
+    stored = 'consent:yes,analytics:no,performance:yes,decision_version:100,expires_at:2000000';
     runCode({websiteToken: 'site-token'});
 
     assertThat(update.analytics_storage).isEqualTo('denied');
@@ -1190,7 +1232,7 @@ scenarios:
 - name: Invalid percent encoding in the first cookie leaves storage in control
   code: |-
     rawCookie = 'consent%3Ayes%2Canalytics%3Ayes%ZZ';
-    stored = 'consent:yes,performance:yes';
+    stored = 'consent:yes,performance:yes,expires_at:2000000';
     runCode({websiteToken: 'site-token'});
 
     assertThat(calls).isEqualTo(['default', 'inject', 'update']);
@@ -1200,7 +1242,7 @@ scenarios:
 - name: Local choice can restore when cookie access is denied
   code: |-
     allowCookie = false;
-    stored = 'consent:yes,functional:yes';
+    stored = 'consent:yes,functional:yes,expires_at:2000000';
     runCode({websiteToken: 'site-token'});
 
     assertThat(cookieReads).isEqualTo([]);
@@ -1217,26 +1259,133 @@ scenarios:
     assertThat(storageReads).isEqualTo([]);
     assertThat(update.ad_storage).isEqualTo('granted');
 
-- name: Explicit TCF denial masks storage while preserving advertising choices
+- name: Expiry at or before now blocks an older grant
   code: |-
-    stored = 'consent:yes,tcf_storage:no,advertisement:yes,analytics:yes,functional:yes,performance:yes';
-    runCode({websiteToken: 'site-token'});
+    cookie = 'consent:yes,analytics:yes,decision_version:100,expires_at:2000000';
+    ['999999', '1000000'].forEach(function(expiry) {
+      stored = 'consent:yes,analytics:no,decision_version:101,expires_at:' + expiry;
+      runCode({websiteToken: 'site-token'});
 
-    assertThat(update).isEqualTo({
-      ad_storage: 'denied', ad_user_data: 'granted', ad_personalization: 'granted',
-      analytics_storage: 'denied', functionality_storage: 'denied',
-      personalization_storage: 'denied', security_storage: 'granted'
+      assertThat(update).isEqualTo(undefined);
     });
 
-- name: TCF grant permits storage for categories the visitor granted
+- name: A malformed explicit expiry blocks an older grant
   code: |-
-    stored = 'consent:yes,tcf_storage:yes,advertisement:no,analytics:yes,functional:no,performance:yes';
+    cookie = 'consent:yes,analytics:yes,decision_version:100,expires_at:2000000';
+    [
+      'expires_at', 'expires_at:', 'expires_at:0', 'expires_at:-2000000', 'expires_at:+2000000',
+      'expires_at:2e6', 'expires_at:2000000.1', 'expires_at:２００００００', 'expires_at:9007199254740992',
+      'expires_at:2000000:extra', 'expires_at:2000000,expires_at:2000000'
+    ].forEach(function(field) {
+      stored = 'consent:yes,decision_version:101,' + field;
+      runCode({websiteToken: 'site-token'});
+
+      assertThat(update).isEqualTo(undefined);
+    });
+
+- name: Invalid expiry on an equal-version mirror blocks the cookie
+  code: |-
+    cookie = 'consent:yes,analytics:yes,decision_version:100,expires_at:2000000';
+    stored = 'consent:yes,decision_version:100,expires_at:1000000';
     runCode({websiteToken: 'site-token'});
 
-    assertThat(update).isEqualTo({
-      ad_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied',
-      analytics_storage: 'granted', functionality_storage: 'denied',
-      personalization_storage: 'granted', security_storage: 'granted'
+    assertThat(calls).isEqualTo(['default', 'inject']);
+
+- name: A newer live decision supersedes an expired record
+  code: |-
+    cookie = 'consent:yes,analytics:no,decision_version:100,expires_at:1000000';
+    stored = 'consent:yes,analytics:yes,decision_version:101,expires_at:1000001';
+    runCode({websiteToken: 'site-token'});
+
+    assertThat(update.analytics_storage).isEqualTo('granted');
+
+- name: Legacy storage alone cannot restore a choice
+  code: |-
+    ['', ',decision_version:101'].forEach(function(version) {
+      stored = 'consent:yes,analytics:yes' + version;
+      runCode({websiteToken: 'site-token'});
+
+      assertThat(update).isEqualTo(undefined);
+    });
+
+- name: Newer undated storage cannot use an expired cookie as its grant basis
+  code: |-
+    cookie = 'consent:yes,analytics:yes,decision_version:100,expires_at:1000000';
+    stored = 'consent:yes,analytics:yes,decision_version:101';
+    runCode({websiteToken: 'site-token'});
+
+    assertThat(calls).isEqualTo(['default', 'inject']);
+
+- name: Newer undated storage can restrict a legacy cookie without widening it
+  code: |-
+    cookie = 'consent:yes,analytics:yes,functional:yes,decision_version:100';
+    stored = 'consent:yes,analytics:yes,advertisement:yes,decision_version:101';
+    runCode({websiteToken: 'site-token'});
+
+    assertSignals('000100');
+
+- name: Restore decision-time TCF signals without deriving grants from coarse categories
+  code: |-
+    [
+      ['yes', '100100'],
+      ['no', '000000'],
+      ['no', '001000'],
+      ['yes', '110100']
+    ].forEach(function(example) {
+      update = undefined;
+      stored = 'consent:yes,expires_at:2000000,functional:yes,performance:yes,advertisement:yes,tcf_storage:'
+        + example[0] + ',google_signals:' + example[1];
+      runCode({websiteToken: 'site-token'});
+
+      assertSignals(example[1]);
+    });
+
+- name: Explicit TCF denial masks the four storage signals
+  code: |-
+    stored = 'consent:yes,tcf_storage:no,google_signals:111111,expires_at:2000000';
+    runCode({websiteToken: 'site-token'});
+
+    assertSignals('011000');
+
+- name: Keep a TCF storage veto when newer undated storage disagrees
+  code: |-
+    cookie = 'consent:yes,tcf_storage:no,google_signals:111111,decision_version:100,expires_at:2000000';
+    stored = 'consent:yes,tcf_storage:yes,google_signals:110111,decision_version:101';
+    runCode({websiteToken: 'site-token'});
+
+    assertSignals('010000');
+
+- name: A legacy TCF cookie restores no Google grants from coarse categories
+  code: |-
+    ['yes', 'no'].forEach(function(storageFlag) {
+      update = undefined;
+      cookie = 'consent:yes,tcf_storage:' + storageFlag + ',analytics:yes,advertisement:yes,functional:yes,performance:yes';
+      runCode({websiteToken: 'site-token'});
+
+      assertSignals('000000');
+    });
+
+- name: Malformed signals deny all six signals even without a TCF marker
+  code: |-
+    [
+      'google_signals', 'google_signals:', 'google_signals:11111', 'google_signals:1111111',
+      'google_signals:111112', 'google_signals:111111:extra', 'google_signals:111111,google_signals:111111'
+    ].forEach(function(field) {
+      update = undefined;
+      cookie = 'consent:yes,analytics:yes,advertisement:yes,' + field;
+      runCode({websiteToken: 'site-token'});
+
+      assertSignals('000000');
+    });
+
+- name: A malformed TCF storage flag is treated as an explicit denial
+  code: |-
+    ['tcf_storage', 'tcf_storage:other', 'tcf_storage:yes:extra', 'tcf_storage:yes,tcf_storage:yes'].forEach(function(field) {
+      update = undefined;
+      cookie = 'consent:yes,google_signals:111111,' + field;
+      runCode({websiteToken: 'site-token'});
+
+      assertSignals('011000');
     });
 
 - name: Encode exact categories and legacy lists alongside visitor settings
@@ -1408,6 +1557,16 @@ setup: |-
   const queryReads = [];
   const cookieReads = [];
   const storageReads = [];
+
+  function assertSignals(bits) {
+    const types = ['ad_storage', 'ad_user_data', 'ad_personalization', 'analytics_storage',
+      'functionality_storage', 'personalization_storage'];
+    const expected = {security_storage: 'granted'};
+    types.forEach(function(type, index) {
+      expected[type] = bits.charAt(index) === '1' ? 'granted' : 'denied';
+    });
+    assertThat(update).isEqualTo(expected);
+  }
 
   mock('getTimestampMillis', 1000000);
   mock('getQueryParameters', function(key) {

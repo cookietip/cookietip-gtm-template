@@ -2,4 +2,4 @@ homepage: "https://cookietip.com"
 documentation: "https://cookietip.com"
 versions:
   - sha: HEAD
-    changeNotes: Respect CookieTip banner preview during early consent restoration, honor saved TCF storage choices, and forward cookie categories and necessary-name lists.
+    changeNotes: Restore decision-time TCF signals and honor consent expiry during early restoration, including when a legacy storage record conflicts with a cookie.
