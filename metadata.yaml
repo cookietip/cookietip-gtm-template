@@ -1,5 +1,7 @@
 homepage: "https://cookietip.com"
-documentation: "https://cookietip.com"
+documentation: "https://cookietip.com/en/docs"
 versions:
-  - sha: HEAD
-    changeNotes: Restore decision-time TCF signals and honor consent expiry during early restoration, including when a legacy storage record conflicts with a cookie.
+  - sha: 393a2fe93ae4cdc79f03dc319439cde8111896eb
+    changeNotes: Restore unexpired consent and saved TCF signals at Consent Initialization. Skip restoration in banner preview. Support exact cookie names, category prefixes, and necessary cookies and storage keys.
+  - sha: 0380749921826c8a83d33f7d4c79a7a1a70941a5
+    changeNotes: Pass the publisher's banner language and visitor country to CookieTip.
