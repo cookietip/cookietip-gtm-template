@@ -360,13 +360,8 @@ ___SANDBOXED_JS_FOR_WEB_TEMPLATE___
 const injectScript = require("injectScript");
 const queryPermission = require("queryPermission");
 const setDefaultConsentState = require("setDefaultConsentState");
-const updateConsentState = require("updateConsentState");
-const getCookieValues = require("getCookieValues");
-const localStorage = require("localStorage");
-const getTimestampMillis = require("getTimestampMillis");
 const encodeUri = require("encodeUri");
 const encodeUriComponent = require("encodeUriComponent");
-const makeNumber = require("makeNumber");
 const makeString = require("makeString");
 const getType = require("getType");
 const JSON = require("JSON");
@@ -399,6 +394,7 @@ function parseConsent(value) {
 }
 
 function decisionVersion(consent, latest) {
+  const makeNumber = require("makeNumber");
   const version = makeNumber(consent.decision_version);
   return version >= 0 && version <= 9007199254740991 && version <= latest && version % 1 === 0
     ? version : 0;
@@ -407,15 +403,21 @@ function decisionVersion(consent, latest) {
 function restoreConsent() {
   let cookie = null;
   if (queryPermission("get_cookies", consentKey)) {
-    const values = getCookieValues(consentKey, true);
-    if (values) cookie = parseConsent(values[0]);
+    const getCookieValues = require("getCookieValues");
+    const values = getCookieValues(consentKey, false);
+    if (values && values[0]) {
+      const decodeUriComponent = require("decodeUriComponent");
+      cookie = parseConsent(decodeUriComponent(values[0]));
+    }
   }
   let stored = null;
-  if (localStorage && queryPermission("access_local_storage", "read", consentKey)) {
-    stored = parseConsent(localStorage.getItem(consentKey));
+  if (queryPermission("access_local_storage", "read", consentKey)) {
+    const localStorage = require("localStorage");
+    if (localStorage) stored = parseConsent(localStorage.getItem(consentKey));
   }
 
   // Match cookies.js for the shared records. The cookie wins ties, including legacy records.
+  const getTimestampMillis = require("getTimestampMillis");
   const latest = getTimestampMillis() + 60000;
   const consent = stored && (!cookie || decisionVersion(stored, latest) > decisionVersion(cookie, latest))
     ? stored : cookie;
@@ -423,6 +425,7 @@ function restoreConsent() {
 
   const storageAllowed = consent.tcf_storage === undefined || consent.tcf_storage === true;
   const advertisement = consent.advertisement === true;
+  const updateConsentState = require("updateConsentState");
   updateConsentState({
     ad_storage: consentState(advertisement && storageAllowed),
     ad_user_data: consentState(advertisement),
@@ -531,10 +534,6 @@ if (setDefaultSetting) {
   setDefaultConsentState(defaults);
 }
 
-// Returning visitors: apply the stored choice right after the defaults. Later choices
-// arrive as gtag('consent', 'update') commands pushed by cookies.js itself.
-restoreConsent();
-
 // gtm=1 tells cookies.js that this tag already set the consent defaults, so it does
 // not push a second, late gtag('consent', 'default') after Consent Initialization.
 // country=XX passes the visitor's country and language=xx the banner language from the
@@ -550,6 +549,14 @@ if (data.necessaryCookies) scriptURL += "&necessary_cookies=" + encodeUriCompone
 if (data.necessaryStorage) scriptURL += "&necessary_storage=" + encodeUriComponent(makeString(data.necessaryStorage));
 if (!queryPermission("inject_script", scriptURL)) return data.gtmOnFailure();
 injectScript(scriptURL, data.gtmOnSuccess, data.gtmOnFailure);
+
+// Queue the asynchronous load first so a restore error cannot prevent it. The restore
+// still runs synchronously, before cookies.js executes.
+const previewQueryKey = "display_tip_cookies";
+if (queryPermission("get_url", "query", previewQueryKey)) {
+  const getQueryParameters = require("getQueryParameters");
+  if (getQueryParameters && getQueryParameters(previewQueryKey) !== "1") restoreConsent();
+}
 
 
 ___WEB_PERMISSIONS___
@@ -948,6 +955,53 @@ ___WEB_PERMISSIONS___
   {
     "instance": {
       "key": {
+        "publicId": "get_url",
+        "versionId": "1"
+      },
+      "param": [
+        {
+          "key": "urlParts",
+          "value": {
+            "type": 1,
+            "string": "specific"
+          }
+        },
+        {
+          "key": "query",
+          "value": {
+            "type": 8,
+            "boolean": true
+          }
+        },
+        {
+          "key": "queriesAllowed",
+          "value": {
+            "type": 1,
+            "string": "specific"
+          }
+        },
+        {
+          "key": "queryKeys",
+          "value": {
+            "type": 2,
+            "listItem": [
+              {
+                "type": 1,
+                "string": "display_tip_cookies"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "clientAnnotations": {
+      "isEditedByUser": true
+    },
+    "isRequired": true
+  },
+  {
+    "instance": {
+      "key": {
         "publicId": "access_local_storage",
         "versionId": "1"
       },
@@ -1008,7 +1062,7 @@ scenarios:
   code: |-
     runCode({websiteToken: 'site-token', waitForTime: 500});
 
-    assertThat(calls).isEqualTo(['default', 'inject', 'success']);
+    assertThat(calls).isEqualTo(['default', 'inject']);
     assertThat(defaults).isEqualTo({
       ad_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied',
       analytics_storage: 'denied', functionality_storage: 'denied',
@@ -1022,12 +1076,62 @@ scenarios:
     stored = 'consent:yes,decision_version:101';
     runCode({websiteToken: 'site-token'});
 
-    assertThat(calls).isEqualTo(['default', 'update', 'inject', 'success']);
+    assertThat(calls).isEqualTo(['default', 'inject', 'update']);
     assertThat(update).isEqualTo({
       ad_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied',
       analytics_storage: 'denied', functionality_storage: 'denied',
       personalization_storage: 'denied', security_storage: 'granted'
     });
+
+- name: Banner preview keeps defaults and skips stored consent
+  code: |-
+    preview = '1';
+    cookie = 'consent:yes,analytics:yes';
+    stored = 'consent:yes,advertisement:yes';
+    runCode({websiteToken: 'site-token'});
+
+    assertThat(calls).isEqualTo(['default', 'inject']);
+    assertThat(scriptUrl).isEqualTo('https://cookietip.com/js/site-token/cookies.js?gtm=1');
+    assertThat(queryReads).isEqualTo(['display_tip_cookies']);
+    assertThat(cookieReads).isEqualTo([]);
+    assertThat(storageReads).isEqualTo([]);
+
+- name: Other preview flag values allow restoration
+  code: |-
+    preview = '0';
+    cookie = 'consent:yes,analytics:yes';
+    runCode({websiteToken: 'site-token'});
+
+    assertThat(calls).isEqualTo(['default', 'inject', 'update']);
+    assertThat(update.analytics_storage).isEqualTo('granted');
+
+- name: Denied preview query permission leaves early consent at the defaults
+  code: |-
+    allowPreviewQuery = false;
+    cookie = 'consent:yes,analytics:yes';
+    runCode({websiteToken: 'site-token'});
+
+    assertThat(calls).isEqualTo(['default', 'inject']);
+    assertThat(queryReads).isEqualTo([]);
+    assertThat(cookieReads).isEqualTo([]);
+    assertThat(storageReads).isEqualTo([]);
+
+- name: Preview preserves the configured global defaults and wait time
+  code: |-
+    preview = '1';
+    runCode({
+      websiteToken: 'site-token',
+      waitForTime: 450,
+      regionSettings: [{
+        regions: 'All', ad_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied',
+        analytics_storage: 'granted', functionality_storage: 'granted',
+        personalization_storage: 'denied', security_storage: 'granted'
+      }]
+    });
+
+    assertThat(calls).isEqualTo(['default', 'inject']);
+    assertThat(defaults.analytics_storage).isEqualTo('granted');
+    assertThat(defaults.wait_for_update).isEqualTo(450);
 
 - name: Newer cookie supersedes local storage
   code: |-
@@ -1072,7 +1176,7 @@ scenarios:
     stored = 'consent:no,advertisement:yes,decision_version:101';
     runCode({websiteToken: 'site-token'});
 
-    assertThat(calls).isEqualTo(['default', 'inject', 'success']);
+    assertThat(calls).isEqualTo(['default', 'inject']);
 
 - name: A malformed cookie leaves a valid local choice in control
   code: |-
@@ -1080,6 +1184,16 @@ scenarios:
     stored = 'consent:yes,analytics:no,performance:yes,decision_version:100';
     runCode({websiteToken: 'site-token'});
 
+    assertThat(update.analytics_storage).isEqualTo('denied');
+    assertThat(update.personalization_storage).isEqualTo('granted');
+
+- name: Invalid percent encoding in the first cookie leaves storage in control
+  code: |-
+    rawCookie = 'consent%3Ayes%2Canalytics%3Ayes%ZZ';
+    stored = 'consent:yes,performance:yes';
+    runCode({websiteToken: 'site-token'});
+
+    assertThat(calls).isEqualTo(['default', 'inject', 'update']);
     assertThat(update.analytics_storage).isEqualTo('denied');
     assertThat(update.personalization_storage).isEqualTo('granted');
 
@@ -1099,7 +1213,7 @@ scenarios:
     cookie = 'consent:yes,advertisement:yes';
     runCode({websiteToken: 'site-token'});
 
-    assertThat(cookieReads).isEqualTo([['cookietip-consent', true]]);
+    assertThat(cookieReads).isEqualTo([['cookietip-consent', false]]);
     assertThat(storageReads).isEqualTo([]);
     assertThat(update.ad_storage).isEqualTo('granted');
 
@@ -1279,7 +1393,11 @@ scenarios:
     assertThat(scriptUrl).isEqualTo('https://cookietip.com/js/site-token/cookies.js?gtm=1');
 
 setup: |-
+  const encodeUriComponent = require('encodeUriComponent');
+  let preview;
+  let allowPreviewQuery = true;
   let cookie;
+  let rawCookie;
   let stored;
   let allowCookie = true;
   let allowStorage = true;
@@ -1287,13 +1405,19 @@ setup: |-
   let update;
   let scriptUrl;
   const calls = [];
+  const queryReads = [];
   const cookieReads = [];
   const storageReads = [];
 
   mock('getTimestampMillis', 1000000);
+  mock('getQueryParameters', function(key) {
+    queryReads.push(key);
+    return preview;
+  });
   mock('getCookieValues', function(key, decode) {
     cookieReads.push([key, decode]);
-    return cookie ? [cookie] : [];
+    if (rawCookie) return [rawCookie];
+    return cookie ? [encodeUriComponent(cookie)] : [];
   });
   mockObject('localStorage', {
     getItem: function(key) {
@@ -1302,6 +1426,7 @@ setup: |-
     }
   });
   mock('queryPermission', function(permission, access, key) {
+    if (permission === 'get_url') return allowPreviewQuery && access === 'query' && key === 'display_tip_cookies';
     if (permission === 'get_cookies') return allowCookie && access === 'cookietip-consent';
     if (permission === 'access_local_storage') return allowStorage && access === 'read' && key === 'cookietip-consent';
     return permission === 'inject_script';
@@ -1315,11 +1440,9 @@ setup: |-
     calls.push('update');
     update = value;
   });
-  mock('injectScript', function(url, onSuccess) {
+  mock('injectScript', function(url) {
     calls.push('inject');
     scriptUrl = url;
-    onSuccess();
-    calls.push('success');
   });
 
 

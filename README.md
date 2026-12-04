@@ -36,13 +36,19 @@ This is a Google Tag Manager Community Template for integrating the CookieTip co
 
 ## Returning visitors
 
-On Consent Initialization the tag sets the configured defaults, then reads the
-shared `cookietip-consent` cookie and local storage key. A saved choice must
-contain `consent:yes`. The higher `decision_version` wins, with the cookie
+On Consent Initialization the tag sets the configured defaults and queues the
+CookieTip script to load asynchronously. It then reads the shared
+`cookietip-consent` cookie and local storage key before the script executes.
+A saved choice must contain `consent:yes`. The higher `decision_version` wins, with the cookie
 winning ties. Missing or invalid versions count as zero. If neither source has a
 valid choice, the defaults stay in effect. The tag requests read-only local
 storage access for the shared key. The CookieTip script handles older
 token-specific records and later preference changes.
+
+On pages with `?display_tip_cookies=1`, the tag keeps the configured defaults
+and lets CookieTip run the banner preview. The tag requests access only to
+that query parameter. If access is blocked, the CookieTip script handles
+restoration itself.
 
 A saved TCF storage denial denies ad, analytics, functionality and
 personalization storage. The advertising category still controls
