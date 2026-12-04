@@ -22,6 +22,7 @@ This is a Google Tag Manager Community Template for integrating the CookieTip co
 - URL passthrough for ad click information
 - Optional visitor country from your own variable, used instead of IP geolocation
 - Optional banner language from your own variable, used before the visitor's browser languages
+- Optional classification for cookie names and prefixes, plus legacy lists for necessary cookies and storage keys
 
 ## Setup
 
@@ -46,6 +47,33 @@ token-specific records and later preference changes.
 A saved TCF storage denial denies ad, analytics, functionality and
 personalization storage. The advertising category still controls
 `ad_user_data` and `ad_personalization`. Security storage is granted on restore.
+
+## Cookie classification
+
+Under **Cookie Classification**, enter a cookie name or prefix and choose
+**Necessary**, **Functional**, **Analytics**, **Performance**, or
+**Advertisement**. A prefix ends with `*` after at least three characters,
+like `visit_*`. For each cookie, the exact name wins, followed by the longest
+matching prefix. The table supports up to 100 distinct entries, up to 255
+characters each including the optional `*`. Names and literal prefixes use
+ASCII cookie-token characters.
+
+The tag sends the table as one URL-encoded `cookie_categories` JSON object,
+for example `{"site_preferences":"functional","visit_*":"analytics"}`
+before encoding. An invalid row, two categories for the same entry, or an
+encoded value longer than 8192 characters discards the entire table. CookieTip
+protects its internal names and checks actual tracker names before applying a
+Necessary rule. For example, `_ga*` can match `_gateway`, while `_ga_123` is
+protected from a Necessary assignment.
+
+Enter comma-separated lists in **Necessary Cookies** and **Necessary Storage**
+to pass `necessary_cookies` and `necessary_storage`. These lists accept exact
+names and prefixes with a trailing `*` after at least three characters. A
+matching category takes precedence over a legacy cookie exemption. A page
+declaration in `window.__cookietipCookieCategories` takes precedence over the
+full tag table, including when the page supplies an empty map. The global
+accepts exact names only. CookieTip's runtime applies the declaration when it
+loads.
 
 ## Testing
 

@@ -257,6 +257,63 @@ ___TEMPLATE_PARAMETERS___
   },
   {
     "type": "GROUP",
+    "name": "cookieClassification",
+    "displayName": "Cookie Classification (optional)",
+    "groupStyle": "ZIPPY_OPEN_ON_PARAM",
+    "subParams": [
+      {
+        "type": "PARAM_TABLE",
+        "name": "cookieCategories",
+        "paramTableColumns": [
+          {
+            "param": {
+              "type": "TEXT",
+              "name": "cookieName",
+              "displayName": "Cookie Name or Prefix",
+              "simpleValueType": true,
+              "valueValidators": [{"type": "NON_EMPTY"}],
+              "valueHint": "e.g. site_preferences or visit_*"
+            },
+            "isUnique": false
+          },
+          {
+            "param": {
+              "type": "SELECT",
+              "name": "category",
+              "displayName": "Category",
+              "simpleValueType": true,
+              "selectItems": [
+                {"value": "necessary", "displayValue": "Necessary"},
+                {"value": "functional", "displayValue": "Functional"},
+                {"value": "analytics", "displayValue": "Analytics"},
+                {"value": "performance", "displayValue": "Performance"},
+                {"value": "advertisement", "displayValue": "Advertisement"}
+              ]
+            },
+            "isUnique": false
+          }
+        ],
+        "newRowButtonText": "Add Cookie",
+        "help": "Assign categories to up to 100 distinct exact names or prefixes. A prefix ends in * and has at least three characters before it, for example visit_*. Each entry can be up to 255 characters including *. Exact names take precedence, then the longest matching prefix. Use one category per name or prefix."
+      },
+      {
+        "type": "TEXT",
+        "name": "necessaryCookies",
+        "displayName": "Necessary Cookies",
+        "simpleValueType": true,
+        "help": "Comma-separated necessary cookie names. Use exact names or prefixes ending in * with at least three characters before the *. A matching category table entry takes precedence."
+      },
+      {
+        "type": "TEXT",
+        "name": "necessaryStorage",
+        "displayName": "Necessary Storage",
+        "simpleValueType": true,
+        "help": "Comma-separated necessary local storage keys. Use exact keys or prefixes ending in * with at least three characters before the *."
+      }
+    ]
+  },
+  {
+    "type": "GROUP",
     "name": "otherSettings",
     "displayName": "Other Settings",
     "groupStyle": "ZIPPY_OPEN_ON_PARAM",
@@ -311,6 +368,8 @@ const encodeUri = require("encodeUri");
 const encodeUriComponent = require("encodeUriComponent");
 const makeNumber = require("makeNumber");
 const makeString = require("makeString");
+const getType = require("getType");
+const JSON = require("JSON");
 const gtagSet = require("gtagSet");
 
 const consentKey = "cookietip-consent";
@@ -375,6 +434,63 @@ function restoreConsent() {
   });
 }
 
+function cookiePatternName(row) {
+  return getType(row) === "object" && typeof row.cookieName === "string" ? row.cookieName.trim() : "";
+}
+
+function validCookiePattern(name) {
+  if (!name.length || name.length > 255) return false;
+  const isPrefix = name.charAt(name.length - 1) === "*";
+  const tokenLength = isPrefix ? name.length - 1 : name.length;
+  if (isPrefix && tokenLength < 3) return false;
+  const tokenCharacters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&'+-.^`_|~";
+  for (let i = 0; i < tokenLength; i++) {
+    if (tokenCharacters.indexOf(name.charAt(i)) === -1) return false;
+  }
+  const reserved = [consentKey, "euconsent-v2", "addtl_consent", "__tc_domain_test"];
+  return reserved.indexOf(name) === -1 && name.indexOf("cookie_consent_") !== 0;
+}
+
+function isKnownTracker(name) {
+  // Match cookies.js's NEVER_NECESSARY policy in the GTM sandbox, which lacks regular expressions.
+  const names = ["_ga", "_gid", "_gat", "_fbp", "_fbc", "_ttp", "_clck", "_clsk",
+    "cto_bundle", "FPID", "FPLC", "FPGSID", "IDE", "NID", "CLID", "MUID"];
+  const prefixes = ["_ga_", "_gat_", "_gac_", "_gcl_", "_tt_", "_uet", "_hj", "_pin_", "_scid",
+    "_sctr", "ph_", "mp_", "AMP_", "ajs_"];
+  return names.indexOf(name) !== -1 || prefixes.some(function (prefix) {
+    return name.indexOf(prefix) === 0;
+  }) || (name.length === 6 && name.indexOf("__utm") === 0
+    && "abcdefghijklmnopqrstuvwxyz".indexOf(name.charAt(5)) !== -1);
+}
+
+function encodedCookieCategories(rows) {
+  if (getType(rows) !== "array" || !rows.length) return "";
+  const categories = ["necessary", "functional", "analytics", "performance", "advertisement"];
+  const names = [];
+  // JSON parsing creates an own property for this valid cookie name even on ordinary objects.
+  const hasProtoName = rows.some(function (row) { return cookiePatternName(row) === "__proto__"; });
+  const map = hasProtoName ? JSON.parse('{"__proto__":null}') : {};
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    const name = cookiePatternName(row);
+    if (!validCookiePattern(name)
+      || categories.indexOf(row.category) === -1
+      || (row.category === "necessary" && isKnownTracker(name))) return "";
+    if (names.indexOf(name) === -1) {
+      if (names.length === 100) return "";
+      names.push(name);
+      map[name] = row.category;
+    } else if (map[name] !== row.category) {
+      return "";
+    }
+  }
+  const encoded = encodeUriComponent(JSON.stringify(map));
+  if (!encoded) return "";
+  // HTTPS script URLs percent-encode apostrophes in the query.
+  const urlLength = encoded.split("'").join("%27").length;
+  return urlLength <= 8192 ? encoded : "";
+}
+
 gtagSet({
   url_passthrough: !!data.urlPassThrough,
   ads_data_redaction: !!data.adsRedaction,
@@ -428,6 +544,10 @@ const countryCode = data.countryCode ? makeString(data.countryCode).trim().toUpp
 if (countryCode.length === 2) scriptURL += "&country=" + encodeUriComponent(countryCode);
 const languageCode = data.languageCode ? makeString(data.languageCode).trim() : "";
 if (languageCode.length >= 2) scriptURL += "&language=" + encodeUriComponent(languageCode);
+const cookieCategories = encodedCookieCategories(data.cookieCategories);
+if (cookieCategories) scriptURL += "&cookie_categories=" + cookieCategories;
+if (data.necessaryCookies) scriptURL += "&necessary_cookies=" + encodeUriComponent(makeString(data.necessaryCookies));
+if (data.necessaryStorage) scriptURL += "&necessary_storage=" + encodeUriComponent(makeString(data.necessaryStorage));
 if (!queryPermission("inject_script", scriptURL)) return data.gtmOnFailure();
 injectScript(scriptURL, data.gtmOnSuccess, data.gtmOnFailure);
 
@@ -1004,6 +1124,159 @@ scenarios:
       analytics_storage: 'granted', functionality_storage: 'denied',
       personalization_storage: 'granted', security_storage: 'granted'
     });
+
+- name: Encode exact categories and legacy lists alongside visitor settings
+  code: |-
+    runCode({
+      websiteToken: 'site-token',
+      countryCode: ' de ',
+      languageCode: ' de-AT ',
+      cookieCategories: [
+        {cookieName: 'prefs#x&y', category: 'functional'},
+        {cookieName: '_ga', category: 'analytics'}
+      ],
+      necessaryCookies: 'prefs*, other',
+      necessaryStorage: 'cart, account*'
+    });
+
+    assertThat(scriptUrl).isEqualTo('https://cookietip.com/js/site-token/cookies.js?gtm=1&country=DE&language=de-AT'
+      + '&cookie_categories=%7B%22prefs%23x%26y%22%3A%22functional%22%2C%22_ga%22%3A%22analytics%22%7D'
+      + '&necessary_cookies=prefs*%2C%20other&necessary_storage=cart%2C%20account*');
+
+- name: Encode cookie names that match object property names
+  code: |-
+    runCode({
+      websiteToken: 'site-token',
+      cookieCategories: [
+        {cookieName: '__proto__', category: 'analytics'},
+        {cookieName: 'constructor', category: 'functional'}
+      ]
+    });
+
+    assertThat(scriptUrl).isEqualTo('https://cookietip.com/js/site-token/cookies.js?gtm=1'
+      + '&cookie_categories=%7B%22__proto__%22%3A%22analytics%22%2C%22constructor%22%3A%22functional%22%7D');
+
+- name: Encode exact and prefix rules together for runtime matching
+  code: |-
+    runCode({
+      websiteToken: 'site-token',
+      cookieCategories: [
+        {cookieName: ' visit_* ', category: 'analytics'},
+        {cookieName: 'visit_special*', category: 'advertisement'},
+        {cookieName: 'visit_special', category: 'functional'},
+        {cookieName: '_ga*', category: 'necessary'},
+        {cookieName: 'cookie_*', category: 'necessary'}
+      ]
+    });
+
+    assertThat(scriptUrl).isEqualTo('https://cookietip.com/js/site-token/cookies.js?gtm=1'
+      + '&cookie_categories=%7B%22visit_*%22%3A%22analytics%22%2C%22visit_special*%22%3A%22advertisement%22'
+      + '%2C%22visit_special%22%3A%22functional%22%2C%22_ga*%22%3A%22necessary%22%2C%22cookie_*%22%3A%22necessary%22%7D');
+
+- name: Collapse identical rows but discard conflicting rows
+  code: |-
+    const rows = [
+      {cookieName: 'visit_*', category: 'analytics'},
+      {cookieName: ' visit_* ', category: 'analytics'}
+    ];
+    runCode({websiteToken: 'site-token', cookieCategories: rows});
+
+    assertThat(scriptUrl).isEqualTo('https://cookietip.com/js/site-token/cookies.js?gtm=1'
+      + '&cookie_categories=%7B%22visit_*%22%3A%22analytics%22%7D');
+
+    rows[1].category = 'necessary';
+    runCode({websiteToken: 'site-token', cookieCategories: rows, necessaryCookies: 'cart'});
+
+    assertThat(scriptUrl).isEqualTo('https://cookietip.com/js/site-token/cookies.js?gtm=1&necessary_cookies=cart');
+
+- name: Empty category table omits its query parameter
+  code: |-
+    runCode({websiteToken: 'site-token', cookieCategories: [], necessaryStorage: 'cart'});
+
+    assertThat(scriptUrl).isEqualTo('https://cookietip.com/js/site-token/cookies.js?gtm=1&necessary_storage=cart');
+
+- name: Any invalid row drops the complete table and retains the legacy lists
+  code: |-
+    const invalidRows = [
+      {cookieName: 'ab*', category: 'functional'},
+      {cookieName: 'abc**', category: 'functional'},
+      {cookieName: 'ab*cd', category: 'functional'},
+      {cookieName: 'name=1', category: 'functional'},
+      {cookieName: 'café', category: 'functional'},
+      {cookieName: '', category: 'functional'},
+      {cookieName: 'prefs', category: 'functional'},
+      {cookieName: 'cookietip-consent', category: 'analytics'},
+      {cookieName: 'euconsent-v2', category: 'analytics'},
+      {cookieName: 'addtl_consent', category: 'analytics'},
+      {cookieName: '__tc_domain_test', category: 'analytics'},
+      {cookieName: 'cookie_consent_old', category: 'analytics'},
+      {cookieName: 'cookie_consent_*', category: 'analytics'},
+      {cookieName: '_ga', category: 'necessary'},
+      {cookieName: '_ga_*', category: 'necessary'},
+      {cookieName: '_scid_r', category: 'necessary'},
+      {cookieName: '__utma', category: 'necessary'},
+      {cookieName: 'unknown', category: 'bogus'}
+    ];
+    invalidRows.forEach(function(row) {
+      runCode({
+        websiteToken: 'site-token',
+        cookieCategories: [{cookieName: 'prefs', category: 'necessary'}, row],
+        necessaryCookies: 'cart'
+      });
+
+      assertThat(scriptUrl).isEqualTo('https://cookietip.com/js/site-token/cookies.js?gtm=1&necessary_cookies=cart');
+    });
+
+- name: Accept 100 distinct patterns and reject the entire table at 101
+  code: |-
+    const rows = [];
+    for (let i = 0; i < 100; i++) rows.push({cookieName: 'cookie_' + i + '*', category: 'analytics'});
+    rows.push({cookieName: 'cookie_99*', category: 'analytics'});
+
+    runCode({websiteToken: 'site-token', cookieCategories: rows});
+    assertThat(scriptUrl.indexOf('&cookie_categories=') > 0).isEqualTo(true);
+
+    rows.push({cookieName: 'cookie_100', category: 'analytics'});
+    runCode({websiteToken: 'site-token', cookieCategories: rows});
+    assertThat(scriptUrl).isEqualTo('https://cookietip.com/js/site-token/cookies.js?gtm=1');
+
+- name: Accept 255 cookie name characters and reject 256
+  code: |-
+    let name = 'cookie';
+    while (name.length < 255) name += 'x';
+    runCode({websiteToken: 'site-token', cookieCategories: [{cookieName: name, category: 'functional'}]});
+    assertThat(scriptUrl.indexOf('&cookie_categories=') > 0).isEqualTo(true);
+
+    runCode({websiteToken: 'site-token', cookieCategories: [{cookieName: name + 'x', category: 'functional'}]});
+    assertThat(scriptUrl).isEqualTo('https://cookietip.com/js/site-token/cookies.js?gtm=1');
+
+- name: Count the trailing wildcard as part of the 255 character limit
+  code: |-
+    let prefix = 'cookie';
+    while (prefix.length < 254) prefix += 'x';
+    runCode({websiteToken: 'site-token', cookieCategories: [{cookieName: prefix + '*', category: 'functional'}]});
+    assertThat(scriptUrl.indexOf('&cookie_categories=') > 0).isEqualTo(true);
+
+    runCode({websiteToken: 'site-token', cookieCategories: [{cookieName: prefix + 'x*', category: 'functional'}]});
+    assertThat(scriptUrl).isEqualTo('https://cookietip.com/js/site-token/cookies.js?gtm=1');
+
+- name: Reject the entire table above 8192 encoded characters
+  code: |-
+    const rows = [];
+    for (let i = 0; i < 29; i++) {
+      let name = 'cookie_' + i;
+      while (name.length < 255) name += 'x';
+      rows.push({cookieName: name, category: 'analytics'});
+    }
+    rows[0].cookieName = '%%%%%' + rows[0].cookieName.slice(5);
+    rows[0].category = 'functional';
+
+    runCode({websiteToken: 'site-token', cookieCategories: rows});
+    assertThat(scriptUrl.split('&cookie_categories=')[1].length).isEqualTo(8192);
+
+    rows[0].cookieName = "''''''" + rows[0].cookieName.slice(6);
+    runCode({websiteToken: 'site-token', cookieCategories: rows});
+    assertThat(scriptUrl).isEqualTo('https://cookietip.com/js/site-token/cookies.js?gtm=1');
 
 setup: |-
   let cookie;

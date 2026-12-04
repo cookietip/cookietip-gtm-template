@@ -23,6 +23,8 @@ for (const scenario of scenarios) {
     const apis = new Map([
       ['encodeUri', encodeURI],
       ['encodeUriComponent', encodeURIComponent],
+      ['getType', (value) => Array.isArray(value) ? 'array' : (value === null ? 'null' : typeof value)],
+      ['JSON', JSON],
       ['makeNumber', Number],
       ['makeString', String],
     ]);
@@ -51,7 +53,6 @@ for (const scenario of scenarios) {
 test('Template manifest scopes both consent reads to the shared key', () => {
   JSON.parse(section('INFO'));
   JSON.parse(section('VENDOR_DETAILS'));
-  JSON.parse(section('TEMPLATE_PARAMETERS'));
   const permissions = JSON.parse(section('WEB_PERMISSIONS'));
   const params = (id) => permissions.find(({instance}) => instance.key.publicId === id).instance.param;
   assert.deepEqual(params('get_cookies').map(({key, value}) => [key, value.string ?? value.listItem.map((item) => item.string)]), [
@@ -64,4 +65,20 @@ test('Template manifest scopes both consent reads to the shared key', () => {
   const [key] = storageKeys.value.listItem;
   assert.deepEqual(key.mapKey.map(({string}) => string), ['key', 'read', 'write']);
   assert.deepEqual(key.mapValue.map((value) => value.string ?? value.boolean), ['cookietip-consent', true, false]);
+});
+
+test('Classification fields use the inputs and category values accepted by the tag', () => {
+  const parameters = JSON.parse(section('TEMPLATE_PARAMETERS'));
+  const {subParams} = parameters.find(({name}) => name === 'cookieClassification');
+  const [table, necessaryCookies, necessaryStorage] = subParams;
+  assert.equal(table.name, 'cookieCategories');
+  assert.equal(table.type, 'PARAM_TABLE');
+  const [nameColumn, categoryColumn] = table.paramTableColumns;
+  assert.equal(nameColumn.param.name, 'cookieName');
+  assert.equal(categoryColumn.param.name, 'category');
+  assert.deepEqual(categoryColumn.param.selectItems.map(({value}) => value), [
+    'necessary', 'functional', 'analytics', 'performance', 'advertisement',
+  ]);
+  assert.equal(necessaryCookies.name, 'necessaryCookies');
+  assert.equal(necessaryStorage.name, 'necessaryStorage');
 });

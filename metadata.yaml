@@ -2,4 +2,4 @@ homepage: "https://cookietip.com"
 documentation: "https://cookietip.com"
 versions:
   - sha: HEAD
-    changeNotes: Restore the latest saved consent from the shared cookie or local storage and honor TCF storage choices.
+    changeNotes: Restore the latest saved consent, honor TCF storage choices, and forward cookie categories by exact name or prefix alongside necessary-name lists.
