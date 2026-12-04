@@ -305,38 +305,74 @@ const queryPermission = require("queryPermission");
 const setDefaultConsentState = require("setDefaultConsentState");
 const updateConsentState = require("updateConsentState");
 const getCookieValues = require("getCookieValues");
+const localStorage = require("localStorage");
+const getTimestampMillis = require("getTimestampMillis");
 const encodeUri = require("encodeUri");
 const encodeUriComponent = require("encodeUriComponent");
+const makeNumber = require("makeNumber");
 const makeString = require("makeString");
 const gtagSet = require("gtagSet");
 
+const consentKey = "cookietip-consent";
+const consentFields = ["consent", "decision_version", "tcf_storage", "advertisement",
+  "analytics", "functional", "performance"];
 const regionSettings = data.regionSettings || [];
 const waitForTime = data.waitForTime;
 let setDefaultSetting = true;
 
-function getConsentStateForCategory(value) {
-  return value === "yes" ? "granted" : "denied";
+function consentState(granted) {
+  return granted ? "granted" : "denied";
 }
 
-function readCookieAndUpdateConsent() {
-  const consentString = getCookieValues("cookietip-consent", true)[0];
-  if (consentString && typeof consentString === "string") {
-    const cookieObj = consentString.split(",").reduce(function (acc, curr) {
-      const parts = curr.trim().split(":");
-      acc[parts[0]] = getConsentStateForCategory(parts[1]);
-      return acc;
-    }, {});
+function parseConsent(value) {
+  if (typeof value !== "string") return null;
 
-    updateConsentState({
-      ad_storage: cookieObj.advertisement,
-      ad_user_data: cookieObj.advertisement,
-      ad_personalization: cookieObj.advertisement,
-      analytics_storage: cookieObj.analytics,
-      functionality_storage: cookieObj.functional,
-      personalization_storage: cookieObj.performance,
-      security_storage: cookieObj.necessary,
-    });
+  const consent = {};
+  value.split(",").forEach(function (pair) {
+    const parts = pair.split(":");
+    if (parts.length !== 2) return;
+    const key = parts[0].trim();
+    if (consentFields.indexOf(key) === -1) return;
+    const flag = parts[1].trim();
+    consent[key] = flag === "yes" ? true : (flag === "no" ? false : flag);
+  });
+  return consent.consent === true ? consent : null;
+}
+
+function decisionVersion(consent, latest) {
+  const version = makeNumber(consent.decision_version);
+  return version >= 0 && version <= 9007199254740991 && version <= latest && version % 1 === 0
+    ? version : 0;
+}
+
+function restoreConsent() {
+  let cookie = null;
+  if (queryPermission("get_cookies", consentKey)) {
+    const values = getCookieValues(consentKey, true);
+    if (values) cookie = parseConsent(values[0]);
   }
+  let stored = null;
+  if (localStorage && queryPermission("access_local_storage", "read", consentKey)) {
+    stored = parseConsent(localStorage.getItem(consentKey));
+  }
+
+  // Match cookies.js for the shared records. The cookie wins ties, including legacy records.
+  const latest = getTimestampMillis() + 60000;
+  const consent = stored && (!cookie || decisionVersion(stored, latest) > decisionVersion(cookie, latest))
+    ? stored : cookie;
+  if (!consent) return;
+
+  const storageAllowed = consent.tcf_storage === undefined || consent.tcf_storage === true;
+  const advertisement = consent.advertisement === true;
+  updateConsentState({
+    ad_storage: consentState(advertisement && storageAllowed),
+    ad_user_data: consentState(advertisement),
+    ad_personalization: consentState(advertisement),
+    analytics_storage: consentState(consent.analytics === true && storageAllowed),
+    functionality_storage: consentState(consent.functional === true && storageAllowed),
+    personalization_storage: consentState(consent.performance === true && storageAllowed),
+    security_storage: "granted",
+  });
 }
 
 gtagSet({
@@ -381,7 +417,7 @@ if (setDefaultSetting) {
 
 // Returning visitors: apply the stored choice right after the defaults. Later choices
 // arrive as gtag('consent', 'update') commands pushed by cookies.js itself.
-readCookieAndUpdateConsent();
+restoreConsent();
 
 // gtm=1 tells cookies.js that this tag already set the consent defaults, so it does
 // not push a second, late gtag('consent', 'default') after Consent Initialization.
@@ -788,13 +824,230 @@ ___WEB_PERMISSIONS___
       "isEditedByUser": true
     },
     "isRequired": true
+  },
+  {
+    "instance": {
+      "key": {
+        "publicId": "access_local_storage",
+        "versionId": "1"
+      },
+      "param": [
+        {
+          "key": "keys",
+          "value": {
+            "type": 2,
+            "listItem": [
+              {
+                "type": 3,
+                "mapKey": [
+                  {
+                    "type": 1,
+                    "string": "key"
+                  },
+                  {
+                    "type": 1,
+                    "string": "read"
+                  },
+                  {
+                    "type": 1,
+                    "string": "write"
+                  }
+                ],
+                "mapValue": [
+                  {
+                    "type": 1,
+                    "string": "cookietip-consent"
+                  },
+                  {
+                    "type": 8,
+                    "boolean": true
+                  },
+                  {
+                    "type": 8,
+                    "boolean": false
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "clientAnnotations": {
+      "isEditedByUser": true
+    },
+    "isRequired": true
   }
 ]
 
 
 ___TESTS___
 
-scenarios: []
+scenarios:
+- name: First visit keeps defaults and loads the runtime
+  code: |-
+    runCode({websiteToken: 'site-token', waitForTime: 500});
+
+    assertThat(calls).isEqualTo(['default', 'inject', 'success']);
+    assertThat(defaults).isEqualTo({
+      ad_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied',
+      analytics_storage: 'denied', functionality_storage: 'denied',
+      personalization_storage: 'denied', security_storage: 'granted', wait_for_update: 500
+    });
+    assertThat(scriptUrl).isEqualTo('https://cookietip.com/js/site-token/cookies.js?gtm=1');
+
+- name: Newer local rejection supersedes an older cookie grant
+  code: |-
+    cookie = 'consent:yes,analytics:yes,advertisement:yes,decision_version:100';
+    stored = 'consent:yes,decision_version:101';
+    runCode({websiteToken: 'site-token'});
+
+    assertThat(calls).isEqualTo(['default', 'update', 'inject', 'success']);
+    assertThat(update).isEqualTo({
+      ad_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied',
+      analytics_storage: 'denied', functionality_storage: 'denied',
+      personalization_storage: 'denied', security_storage: 'granted'
+    });
+
+- name: Newer cookie supersedes local storage
+  code: |-
+    cookie = 'consent:yes,analytics:no,decision_version:101';
+    stored = 'consent:yes,analytics:yes,decision_version:100';
+    runCode({websiteToken: 'site-token'});
+
+    assertThat(update.analytics_storage).isEqualTo('denied');
+
+- name: Cookie wins equal versions and legacy ties
+  code: |-
+    ['', ',decision_version:100'].forEach(function(version) {
+      cookie = 'consent : yes,analytics: yes,necessary:no' + version;
+      stored = 'consent:yes,analytics:no' + version;
+      runCode({websiteToken: 'site-token'});
+
+      assertThat(update.analytics_storage).isEqualTo('granted');
+      assertThat(update.security_storage).isEqualTo('granted');
+    });
+
+- name: Invalid versions sort as zero
+  code: |-
+    ['-1', '1.5', '1060001', '9007199254740992', '200junk'].forEach(function(version) {
+      cookie = 'consent:yes,analytics:yes,decision_version:' + version;
+      stored = 'consent:yes,analytics:no,decision_version:1';
+      runCode({websiteToken: 'site-token'});
+
+      assertThat(update.analytics_storage).isEqualTo('denied');
+    });
+
+- name: Future clock skew up to one minute is accepted
+  code: |-
+    cookie = 'consent:yes,analytics:no,decision_version:1000000';
+    stored = 'consent:yes,analytics:yes,decision_version:1060000';
+    runCode({websiteToken: 'site-token'});
+
+    assertThat(update.analytics_storage).isEqualTo('granted');
+
+- name: Both stores require the consent marker
+  code: |-
+    cookie = 'analytics:yes,decision_version:100';
+    stored = 'consent:no,advertisement:yes,decision_version:101';
+    runCode({websiteToken: 'site-token'});
+
+    assertThat(calls).isEqualTo(['default', 'inject', 'success']);
+
+- name: A malformed cookie leaves a valid local choice in control
+  code: |-
+    cookie = 'consent:yes:extra,analytics:yes,decision_version:1000';
+    stored = 'consent:yes,analytics:no,performance:yes,decision_version:100';
+    runCode({websiteToken: 'site-token'});
+
+    assertThat(update.analytics_storage).isEqualTo('denied');
+    assertThat(update.personalization_storage).isEqualTo('granted');
+
+- name: Local choice can restore when cookie access is denied
+  code: |-
+    allowCookie = false;
+    stored = 'consent:yes,functional:yes';
+    runCode({websiteToken: 'site-token'});
+
+    assertThat(cookieReads).isEqualTo([]);
+    assertThat(storageReads).isEqualTo(['cookietip-consent']);
+    assertThat(update.functionality_storage).isEqualTo('granted');
+
+- name: Cookie choice can restore when local storage access is denied
+  code: |-
+    allowStorage = false;
+    cookie = 'consent:yes,advertisement:yes';
+    runCode({websiteToken: 'site-token'});
+
+    assertThat(cookieReads).isEqualTo([['cookietip-consent', true]]);
+    assertThat(storageReads).isEqualTo([]);
+    assertThat(update.ad_storage).isEqualTo('granted');
+
+- name: Explicit TCF denial masks storage while preserving advertising choices
+  code: |-
+    stored = 'consent:yes,tcf_storage:no,advertisement:yes,analytics:yes,functional:yes,performance:yes';
+    runCode({websiteToken: 'site-token'});
+
+    assertThat(update).isEqualTo({
+      ad_storage: 'denied', ad_user_data: 'granted', ad_personalization: 'granted',
+      analytics_storage: 'denied', functionality_storage: 'denied',
+      personalization_storage: 'denied', security_storage: 'granted'
+    });
+
+- name: TCF grant permits storage for categories the visitor granted
+  code: |-
+    stored = 'consent:yes,tcf_storage:yes,advertisement:no,analytics:yes,functional:no,performance:yes';
+    runCode({websiteToken: 'site-token'});
+
+    assertThat(update).isEqualTo({
+      ad_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied',
+      analytics_storage: 'granted', functionality_storage: 'denied',
+      personalization_storage: 'granted', security_storage: 'granted'
+    });
+
+setup: |-
+  let cookie;
+  let stored;
+  let allowCookie = true;
+  let allowStorage = true;
+  let defaults;
+  let update;
+  let scriptUrl;
+  const calls = [];
+  const cookieReads = [];
+  const storageReads = [];
+
+  mock('getTimestampMillis', 1000000);
+  mock('getCookieValues', function(key, decode) {
+    cookieReads.push([key, decode]);
+    return cookie ? [cookie] : [];
+  });
+  mockObject('localStorage', {
+    getItem: function(key) {
+      storageReads.push(key);
+      return stored || null;
+    }
+  });
+  mock('queryPermission', function(permission, access, key) {
+    if (permission === 'get_cookies') return allowCookie && access === 'cookietip-consent';
+    if (permission === 'access_local_storage') return allowStorage && access === 'read' && key === 'cookietip-consent';
+    return permission === 'inject_script';
+  });
+  mock('gtagSet', function() {});
+  mock('setDefaultConsentState', function(value) {
+    calls.push('default');
+    defaults = value;
+  });
+  mock('updateConsentState', function(value) {
+    calls.push('update');
+    update = value;
+  });
+  mock('injectScript', function(url, onSuccess) {
+    calls.push('inject');
+    scriptUrl = url;
+    onSuccess();
+    calls.push('success');
+  });
 
 
 ___NOTES___

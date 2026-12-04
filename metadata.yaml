@@ -2,4 +2,4 @@ homepage: "https://cookietip.com"
 documentation: "https://cookietip.com"
 versions:
   - sha: HEAD
-    changeNotes: Initial release with Google Consent Mode v2 support
+    changeNotes: Restore the latest saved consent from the shared cookie or local storage and honor TCF storage choices.

@@ -16,6 +16,7 @@ This is a Google Tag Manager Community Template for integrating the CookieTip co
 
 - Google Consent Mode v2 support
 - Region-specific default consent settings
+- Early restoration of a returning visitor's saved consent
 - Configurable wait time for consent updates
 - Ad data redaction option
 - URL passthrough for ad click information
@@ -31,6 +32,26 @@ This is a Google Tag Manager Community Template for integrating the CookieTip co
 5. Optionally set **Visitor Language** to a variable holding the language code for the banner (for example `de` or `de-AT`, usually your page's language); leave it empty to let CookieTip pick the visitor's browser language, then the country's language
 6. Optionally override the default consent settings per region (by default every consent type except Security Storage is denied until the visitor decides)
 7. Set the tag to fire on **Consent Initialization - All Pages**
+
+## Returning visitors
+
+On Consent Initialization the tag sets the configured defaults, then reads the
+shared `cookietip-consent` cookie and local storage key. A saved choice must
+contain `consent:yes`. The higher `decision_version` wins, with the cookie
+winning ties. Missing or invalid versions count as zero. If neither source has a
+valid choice, the defaults stay in effect. The tag requests read-only local
+storage access for the shared key. The CookieTip script handles older
+token-specific records and later preference changes.
+
+A saved TCF storage denial denies ad, analytics, functionality and
+personalization storage. The advertising category still controls
+`ad_user_data` and `ad_personalization`. Security storage is granted on restore.
+
+## Testing
+
+Run `node --test` from this repository to execute the exported scenarios with
+mocked GTM APIs and check the permission declarations. You can also import
+`template.tpl` into the GTM Template Editor and select **Tests → Run Tests**.
 
 ## License
 
